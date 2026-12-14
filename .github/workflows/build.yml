@@ -1,180 +1,195 @@
-name: Build RSDKv5 + U
+name: Build S3&K (RSDKv5U Multiplatform)
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - android/**
-      - dependencies/**
-      - RSDKv5/**
-      - RSDKv5U/**
-      - platforms/**
-      - .github/workflows/build.yml
-      - CMakeLists.txt
-    branches:
-      - master
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
 
 env:
-  GENERAL_FLAGS: "-DRETRO_DISABLE_PLUS=OFF -DCMAKE_BUILD_TYPE=Release"
-  V5_FLAGS: "-DRETRO_REVISION=2"
-  V5U_FLAGS: "-DRETRO_REVISION=3"
-  # Normally you would use $VCPKG_INSTALLATION_PATH, but it's broken...so hardcode C:/vcpkg
-  GENERAL_WIN_FLAGS: "-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
-  WIN32_FLAGS: "-DVCPKG_TARGET_TRIPLET=x86-windows-static -A Win32"
-  WIN64_FLAGS: "-DVCPKG_TARGET_TRIPLET=x64-windows-static"
-  GENERAL_LINUX_FLAGS: ""
+  RETRO_REVISION: "3" # RSDKv5U (Sonic Origins)
+  RETRO_DISABLE_PLUS: "OFF"
 
 jobs:
-  v5-windows:
+  # ==========================================================
+  # 1. WINDOWS (Compila Game.dll - x64)
+  # ==========================================================
+  build-windows:
     runs-on: windows-latest
     steps:
-      - name: Checkout
+      - name: Checkout S3&K Logic
         uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install dependencies
-        run: vcpkg install libtheora libogg --triplet=x86-windows-static
-      - name: Build RSDKv5 + U
+
+      - name: Configure CMake (Game.dll)
         run: |
-          cmake -B build_v5 ${{env.GENERAL_FLAGS}} ${{env.GENERAL_WIN_FLAGS}} ${{env.WIN32_FLAGS}} ${{env.V5_FLAGS}}
-          cmake --build build_v5 --parallel --config Release
-          cmake -B build_v5U ${{env.GENERAL_FLAGS}} ${{env.GENERAL_WIN_FLAGS}} ${{env.WIN32_FLAGS}} ${{env.V5U_FLAGS}}
-          cmake --build build_v5U --parallel --config Release
-      - name: Move artifacts
-        run: |
-          mkdir artifacts
-          mv ./build_*/Release/*.exe ./artifacts
-      - name: Upload artifacts
+          cmake -B build -A x64 `
+            -DRETRO_REVISION=${{ env.RETRO_REVISION }} `
+            -DRETRO_DISABLE_PLUS=${{ env.RETRO_DISABLE_PLUS }} `
+            -DRETRO_USE_MOD_LOADER=ON `
+            -DRETRO_MOD_LOADER_VER=2
+
+      - name: Build Game.dll
+        run: cmake --build build --config Release --parallel
+
+      - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: v5-windows
-          path: artifacts
-  v5-windows-x64:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Install dependencies
-        run: vcpkg install libtheora libogg --triplet=x64-windows-static
-      - name: Build RSDKv5 + U
-        run: |
-          cmake -B build_v5 ${{env.GENERAL_FLAGS}} ${{env.GENERAL_WIN_FLAGS}} ${{env.WIN64_FLAGS}} ${{env.V5_FLAGS}}
-          cmake --build build_v5 --parallel --config Release
-          cmake -B build_v5U ${{env.GENERAL_FLAGS}} ${{env.GENERAL_WIN_FLAGS}} ${{env.WIN64_FLAGS}} ${{env.V5U_FLAGS}}
-          cmake --build build_v5U --parallel --config Release
-      - name: Move artifacts
-        run: |
-          mkdir artifacts
-          mv ./build_*/Release/*.exe ./artifacts
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: v5-windows-x64
-          path: artifacts
-  v5-linux:
+          name: S3K-Game-Windows-x64
+          path: build/**/Release/Game.dll
+
+  # ==========================================================
+  # 2. LINUX (Compila libGame.so + opcionalmente o motor RSDKv5U)
+  # ==========================================================
+  build-linux:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout S3&K Logic
         uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install dependencies
+
+      - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install libogg-dev libtheora-dev libglew-dev libglfw3-dev
-      - name: Build RSDKv5 + U OGL
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libsdl2-dev libogg-dev libtheora-dev libglew-dev libglfw3-dev
+
+      - name: Build libGame.so
         run: |
-          cmake -B build_v5 ${{env.GENERAL_FLAGS}} ${{env.GENERAL_LINUX_FLAGS}} ${{env.V5_FLAGS}}
-          cmake --build build_v5 --parallel
-          cmake -B build_v5U ${{env.GENERAL_FLAGS}} ${{env.GENERAL_LINUX_FLAGS}} ${{env.V5U_FLAGS}}
-          cmake --build build_v5U --parallel
-      # tar the executables so that they don't lose exec permissions
-      # see: https://github.com/actions/upload-artifact?tab=readme-ov-file#permission-loss
-      - name: Move artifacts
+          cmake -B build-game -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DRETRO_REVISION=${{ env.RETRO_REVISION }} \
+            -DRETRO_DISABLE_PLUS=${{ env.RETRO_DISABLE_PLUS }} \
+            -DRETRO_USE_MOD_LOADER=ON \
+            -DRETRO_MOD_LOADER_VER=2
+          cmake --build build-game --parallel
+
+      - name: Checkout RSDKv5-Decompilation (Engine)
+        uses: actions/checkout@v4
+        with:
+          repository: RSDKModding/RSDKv5-Decompilation
+          path: engine
+          submodules: recursive
+
+      - name: Build RSDKv5U Engine
         run: |
-          mkdir artifacts
-          mv ./build_*/RSDKv5* ./artifacts
-          tar -czvf linux.tar.gz -C ./artifacts .
-      - name: Upload artifacts
+          cmake -S engine -B build-engine -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DRETRO_REVISION=${{ env.RETRO_REVISION }} \
+            -DRETRO_DISABLE_PLUS=${{ env.RETRO_DISABLE_PLUS }} \
+            -DRETRO_MOD_LOADER=ON \
+            -DRETRO_MOD_LOADER_VER=2
+          cmake --build build-engine --parallel
+
+      - name: Upload Linux Bundle
         uses: actions/upload-artifact@v4
         with:
-          name: v5-linux
-          path: linux.tar.gz
-  v5-android:
+          name: S3K-Linux-x64
+          path: |
+            build-game/**/libGame.so
+            build-engine/**/RSDKv5U
+
+  # ==========================================================
+  # 3. ANDROID (Compila APK integrando RSDKv5-Decompilation + Game)
+  # ==========================================================
+  build-android:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout RSDKv5
+      - name: Checkout RSDKv5-Decompilation
         uses: actions/checkout@v4
         with:
+          repository: RSDKModding/RSDKv5-Decompilation
+          path: rsdk
           submodules: recursive
-      - name: Checkout Sonic Mania
+
+      # No CI não precisa de symlink: fazemos checkout direto em android/app/jni/Game
+      - name: Checkout S3&K Logic into jni/Game
         uses: actions/checkout@v4
         with:
-          repository: "RSDKModding/Sonic-Mania-Decompilation"
-          path: "Sonic-Mania-Decompilation"
-      - name: Checkout Example-Mods
-        uses: actions/checkout@v4
-        with:
-          repository: "RSDKModding/RSDKv5-Example-Mods"
-          path: "RSDKv5-Example-Mods"
-      - name: Checkout GameAPI
-        uses: actions/checkout@v4
-        with:
-          repository: "RSDKModding/RSDKv5-GameAPI"
-          path: "RSDKv5-GameAPI"
-      - name: Setup RSDKv5 dependencies
-        working-directory: ./dependencies/android
-        run: |
-          curl -L -O https://downloads.xiph.org/releases/ogg/libogg-1.3.5.zip
-          curl -L -O https://downloads.xiph.org/releases/theora/libtheora-1.1.1.zip
-          unzip \*.zip
-          rm *.zip
-          rsync -ar libogg-*/* libogg
-          mv libtheora-* libtheora
-      - name: Setup RSDKv5 & mods symlinks
-        run: |
-          rm Game
-          rmdir $PWD/Sonic-Mania-Decompilation/dependencies/RSDKv5
-          ln -s $PWD $PWD/Sonic-Mania-Decompilation/dependencies/RSDKv5
-          ln -s $PWD/RSDKv5-GameAPI RSDKv5-Example-Mods/ManiaTouchControls/GameAPI
-          ln -s $PWD/RSDKv5-GameAPI RSDKv5-Example-Mods/UltrawideMania/GameAPI
-          ln -s $PWD/Sonic-Mania-Decompilation ./android/app/jni/Game
-          ln -s $PWD/RSDKv5-Example-Mods/ManiaTouchControls ./android/app/jni/MTC
-          ln -s $PWD/RSDKv5-Example-Mods/UltrawideMania ./android/app/jni/UWM
-      - name: Set up JDK 21
+          path: rsdk/android/app/jni/Game
+          submodules: recursive
+
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
-          distribution: 'temurin'
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-      - name: Build Mania+RSDKv5 Android
-        working-directory: ./android
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Android Native Dependencies (libogg / libtheora)
         run: |
-          ./gradlew assemble --no-daemon -PABIFILTERS="armeabi-v7a;arm64-v8a" -PRETRO_REVISION=3
-          mv app/build/outputs/apk/release/*.apk rsdkv5u_mania.apk
-          ./gradlew clean
-          ./gradlew  assemble --no-daemon -PABIFILTERS="armeabi-v7a;arm64-v8a" -PRETRO_REVISION=2
-          mv app/build/outputs/apk/release/*.apk rsdkv5_mania.apk
-      - name: Bundle APK & mods
+          # Verificar: confira no README/android do commit atual do RSDKv5-Decompilation
+          # se libogg e libtheora ainda precisam ser baixados em rsdk/dependencies/android/
+          mkdir -p rsdk/dependencies/android
+          git clone --depth 1 https://github.com/xiph/ogg.git rsdk/dependencies/android/libogg
+          git clone --depth 1 https://github.com/xiph/theora.git rsdk/dependencies/android/libtheora
+
+      - name: Configure RSDKv5U flags for Android
+        working-directory: rsdk/android
         run: |
-          mkdir -p artifacts/mods
-          cp -r android/*.apk artifacts
-          mkdir -p artifacts/mods/MTC
-          cp -r android/app/jni/MTC/build/* artifacts/mods/MTC
-          mkdir -p artifacts/mods/UWM
-          cp -r android/app/jni/UWM/build/* artifacts/mods/UWM
-          mkdir -p artifacts/mods/GLShaders/Data/Shaders
-          cp -r RSDKv5/Shaders/OGL artifacts/mods/GLShaders/Data/Shaders
-          printf "Name=GLShaders\nDescription=OGLShaders\nAuthor=Ducky\nVersion=1.0.0\nTargetVersion=-1\n" > artifacts/mods/GLShaders/mod.ini
-          printf "[Mods]\nMTC=y\nUWM=y\nGLShaders=y\n" > artifacts/mods/modconfig.ini
-      # HACK: Remove RSDKv5 symlink in Mania to prevent warning in post checkout cleanup
-      - name: Cleanup
-        run: rm $PWD/Sonic-Mania-Decompilation/dependencies/RSDKv5
-      - name: Upload artifact Android
+          # Verificar: valide se o build.gradle ou Android.mk/CMakeLists.txt lê
+          # RETRO_REVISION=3 por variável de ambiente ou argumentos do gradle (-P)
+          chmod +x ./gradlew
+          ./gradlew assembleDebug \
+            -DRETRO_REVISION=${{ env.RETRO_REVISION }} \
+            -DRETRO_DISABLE_PLUS=${{ env.RETRO_DISABLE_PLUS }}
+
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: v5-android
-          path: artifacts
+          name: S3K-Android-Debug-APK
+          path: rsdk/android/app/build/outputs/apk/debug/*.apk
+
+  # ==========================================================
+  # 4. iOS (Build não assinado para sideload: AltStore / SideStore / TrollStore)
+  # ==========================================================
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout RSDKv5-Decompilation
+        uses: actions/checkout@v4
+        with:
+          repository: RSDKModding/RSDKv5-Decompilation
+          path: rsdk
+          submodules: recursive
+
+      - name: Checkout S3&K Logic
+        uses: actions/checkout@v4
+        with:
+          path: rsdk/Game
+          submodules: recursive
+
+      - name: Build Unsigned iOS App
+        working-directory: rsdk
+        run: |
+          # Verificar: liste os schemes disponíveis com `xcodebuild -list -project RSDKv5U.xcodeproj`
+          # caso o nome exato do projeto ou scheme mude no repositório upstream.
+          xcodebuild \
+            -project RSDKv5U.xcodeproj \
+            -scheme RSDKv5U-iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build_ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            GCC_PREPROCESSOR_DEFINITIONS="RETRO_REVISION=3 RETRO_DISABLE_PLUS=0" \
+            build
+
+      - name: Package Unsigned .ipa
+        working-directory: rsdk
+        run: |
+          mkdir -p Payload
+          cp -r build_ios/Build/Products/Release-iphoneos/*.app Payload/
+          zip -r S3K-RSDKv5U-unsigned.ipa Payload
+
+      - name: Upload iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: S3K-iOS-Unsigned-IPA
+          path: rsdk/S3K-RSDKv5U-unsigned.ipa
